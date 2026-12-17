@@ -9,7 +9,7 @@ Claude 負責對話，agy 在背景以獨立的 agent 執行，並使用您自�
 需要 Claude Code、Node.js 20.3 以上、git，以及已登入的 agy 1.5 以上（`agy login`）。
 
 ```text
-/plugin marketplace add /absolute/path/to/agy-plugin-cc
+/plugin marketplace add neccohuang/agy-plugin-cc
 /plugin install agy@agy-plugin-cc
 /reload-plugins
 /agy:setup --language 繁體中文
