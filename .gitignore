@@ -1,0 +1,36 @@
+# Secrets and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+credentials.json
+secrets.json
+
+# Local agent settings (personal, never shared)
+.claude/settings.local.json
+.claude/worktrees/
+CLAUDE.local.md
+
+# Dependencies, build and test output
+node_modules/
+coverage/
+*.tgz
+*.log
+*.tmp
+tmp/
+.e2e/
+
+# macOS
+.DS_Store
+._*
+.AppleDouble
+.LSOverride
+
+# Windows and editors
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*~

@@ -1,0 +1,17 @@
+{
+  "name": "agy",
+  "version": "0.1.0",
+  "description": "Use agy (Google Antigravity CLI) from Claude Code: tasks, reviews, web research, background jobs and git worktrees.",
+  "author": {
+    "name": "agy-plugin-cc contributors"
+  },
+  "license": "Apache-2.0",
+  "keywords": [
+    "agy",
+    "antigravity",
+    "gemini",
+    "delegation",
+    "code-review",
+    "worktree"
+  ]
+}
