@@ -7,16 +7,33 @@ import os from "node:os";
 import { spawnSync } from "node:child_process";
 import { pidAlive } from "../util/fs.mjs";
 
-/** @returns {{ pid:number, started:string, command:string } | null} */
-export function processIdentity(pid) {
-  if (!Number.isInteger(pid) || pid <= 1) return null;
-  const r = spawnSync("ps", ["-o", "lstart=", "-o", "command=", "-p", String(pid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" } });
-  if (r.status !== 0 || !r.stdout.trim()) return null;
-  const line = r.stdout.trim();
+/**
+ * Not being able to look is something else than a process that is gone, and a
+ * zombie is gone: it cannot write any more.
+ * @param {number} pid @returns {Identity|"gone"|"unknown"}
+ */
+export function lookUp(pid) {
+  if (!pidAlive(pid)) return "gone";
+  const r = spawnSync("ps", ["-o", "stat=", "-o", "lstart=", "-o", "command=", "-p", String(pid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" } });
   // lstart is a fixed 24-char date like "Mon Dec 15 10:55:01 2026"
-  const started = line.slice(0, 24).trim();
-  const command = line.slice(24).trim();
-  return { pid, started, command };
+  const m = r.status === 0 ? /^\s*(\S+)\s+(.{24})(.*)/.exec(r.stdout) : null;
+  if (!m) return pidAlive(pid) ? "unknown" : "gone";
+  return m[1].startsWith("Z") ? "gone" : { pid, started: m[2].trim(), command: m[3].trim() };
+}
+
+/** @param {number} pid @returns {Identity|null} null: gone or unknown */
+export function processIdentity(pid) {
+  const r = lookUp(pid);
+  return typeof r === "string" ? null : r;
+}
+
+/**
+ * For deciding whether to wait, never for sending a signal.
+ * @param {{ pid: number, started: string }} rec
+ */
+export function mayBeAlive(rec) {
+  const r = lookUp(rec.pid);
+  return r === "unknown" || (r !== "gone" && r.started === rec.started);
 }
 
 /**

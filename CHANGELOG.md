@@ -16,12 +16,13 @@ Fixes from a joint review by Claude, Codex and agy:
 
 Fixes from a second review by Codex:
 
-- Cleaning up after a job can no longer stop a program that only shares, or later received, a process group.
-- Processes that could not be stopped, or a failed check, make a write job fail instead of looking clean.
+- Cleaning up after a job can no longer stop a program that only shares, or later received, a process group. Processes that cannot be attributed for certain are listed instead.
+- Processes that could not be stopped, or a failed check, make a write job fail instead of looking clean. The next write job in that folder checks again first.
+- A worktree is not committed while processes that may belong to the job are running.
 - Folders that cannot be listed are blocked, because their files could still be read by name.
 - A lock is kept when its owner cannot be inspected.
 - A relative GOOGLE_APPLICATION_CREDENTIALS path protects the right file.
-- `--scope` is refused when git ignores too many files to verify it.
+- `--scope` is refused when there are too many files to verify it, and the job fails if the final comparison fails.
 
 Model and effort:
 

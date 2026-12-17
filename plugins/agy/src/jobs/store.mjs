@@ -131,7 +131,7 @@ export async function reconcile() {
     await updateJob(job.job_id, (j) =>
       // Re-check under the lock: a worker may have registered in the meantime.
       ACTIVE.has(j.status) && !(j.worker && isSameProcess(j.worker))
-        ? { status: "interrupted", ...(unknown.length ? { unattributed_processes: unknown } : {}), finished_at: nowIso(), error: "worker process is no longer running (crash, reboot or kill)" }
+        ? { status: "interrupted", ...(j.permission_mode === "write" ? { cleanup_unchecked: true } : {}), ...(unknown.length ? { unattributed_processes: unknown } : {}), finished_at: nowIso(), error: "worker process is no longer running (crash, reboot or kill)" }
         : {}
     );
     changed.push(job.job_id);

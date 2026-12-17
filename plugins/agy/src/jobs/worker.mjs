@@ -56,6 +56,7 @@ export async function runWorker(jobId) {
       if (isGit) ignoredBefore = ignoredNow();
       if (scope.length && ignoredBefore && !ignoredBefore.complete) throw new Error("git ignores too many files here to check that --scope was respected, so the job was not started. Use --worktree, or leave out --scope");
       const before = isGit ? snapshot(workDir) : snapshotDir(workDir);
+      if (scope.length && "complete" in before && !before.complete) throw new Error("this folder has too many files to check that --scope was respected, so the job was not started. Leave out --scope, or use git and --worktree");
       changes = () => {
         if (isGit) return changedBetween(workDir, /** @type {any} */ (before), snapshot(workDir));
         const after = snapshotDir(workDir);
@@ -102,7 +103,10 @@ export async function runWorker(jobId) {
   if (write) {
     try {
       files = changes();
-      if (files === null) warnings.push("the folder is too large to compare, so changed files are unknown");
+      if (files === null) {
+        warnings.push("the folder is too large to compare, so changed files are unknown");
+        if (scope.length) error ??= "changed files are unknown, so it could not be checked whether --scope was respected";
+      }
       else if (isGit && files.length) {
         const base = job.worktree ? job.base_commit : headOrEmptyTree(workDir);
         writeJobFile(jobId, "diff.patch", job.worktree ? diffAgainst(workDir, base) : diffOf(workDir, base, files));
@@ -124,6 +128,7 @@ export async function runWorker(jobId) {
       if (bad.length) error = `files outside the allowed area were changed: ${bad.join(", ")}`;
     } catch (err) {
       files = null;
+      if (scope.length) error ??= "the changes could not be compared, so it is unknown whether --scope was respected";
       warnings.push(`changed files could not be determined: ${/** @type {Error} */ (err).message}`);
     }
   }
@@ -140,7 +145,8 @@ export async function runWorker(jobId) {
       const pending = pendingPaths(workDir);
       const blocked = [...new Set([...violations(pending, workDir, scope), ...pending.filter(isSecretPath)])];
       if (status === "completed" && files !== null && pending.length) {
-        if (blocked.length) warnings.push(`nothing was committed, because the worktree contains changes that are not allowed in a commit (outside the scope, protected or possible credentials): ${blocked.slice(0, 10).join(", ")}. Check them in ${workDir}`);
+        if (uncertain.length) warnings.push(`nothing was committed, because processes that may belong to this job are still running and could change files. Check them, then commit in ${workDir} yourself`);
+        else if (blocked.length) warnings.push(`nothing was committed, because the worktree contains changes that are not allowed in a commit (outside the scope, protected or possible credentials): ${blocked.slice(0, 10).join(", ")}. Check them in ${workDir}`);
         else {
           const c = commitJobChanges({ wtPath: workDir, jobId, message: job.task, expectedBranch: job.branch, paths: pending });
           commit = c.commit;
@@ -184,7 +190,7 @@ async function finish(jobId, { status, error = null, outcome = null, files = [],
     head,
   });
   appendEvent(jobId, { type: "finished", status, error });
-  await updateJob(jobId, (/** @type {any} */ j) => ({ status, error, finished_at: nowIso(), ...(uncertain.length ? { unattributed_processes: uncertain.map((/** @type {any} */ p) => ({ pid: p.pid, started: p.started })) } : {}), exit_code: outcome?.exitCode ?? null, conversation_id: outcome?.conversationId ?? j.conversation_id }));
+  await updateJob(jobId, (/** @type {any} */ j) => ({ status, error, finished_at: nowIso(), ...(outcome?.leftovers.checked === false ? { cleanup_unchecked: true } : {}), ...(uncertain.length ? { unattributed_processes: uncertain.map((/** @type {any} */ p) => ({ pid: p.pid, started: p.started })) } : {}), exit_code: outcome?.exitCode ?? null, conversation_id: outcome?.conversationId ?? j.conversation_id }));
   try {
     pruneHistory();
   } catch {}

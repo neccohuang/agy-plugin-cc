@@ -12,8 +12,9 @@ import { currentBranch, headCommit, mainRepoRoot, projectId, repoRoot } from "..
 import { collectReviewContext } from "../git/review-context.mjs";
 import { createJobWorktree } from "../git/worktree.mjs";
 import { redact } from "../util/redact.mjs";
-import { sameIdentity } from "./process.mjs";
-import { ACTIVE, createJob, jobDir, listJobs, newJobId, reconcile, resolveJobRef, withStoreLock, writeJobFile } from "./store.mjs";
+import { leftoversOf } from "./leftovers.mjs";
+import { mayBeAlive } from "./process.mjs";
+import { updateJob, ACTIVE, createJob, jobDir, listJobs, newJobId, reconcile, resolveJobRef, withStoreLock, writeJobFile } from "./store.mjs";
 
 export class UserError extends Error {}
 
@@ -151,12 +152,24 @@ export async function prepareJob(req) {
     ? `${task}\n\n(Follow-up to your earlier work. ${mode === "write" ? "You may edit files and run sandboxed commands." : "You have read-only access."} The same rules apply, including NEEDS_INPUT.)`
     : buildPrompt({ kind, mode, task, workDir, subdir, scope, language: config.language, context });
 
+  if (mode === "write") {
+    for (const j of listJobs()) {
+      if (!j.cleanup_unchecked || j.working_directory !== workDir || ACTIVE.has(j.status)) continue;
+      const left = leftoversOf(j);
+      if (!left) throw new UserError(`it still cannot be checked whether ${j.job_id} left processes running that could write in ${workDir}, because ps failed. Try again later, or use --worktree`);
+      // Remembered, because it may leave the folder, which is all that gives it away.
+      if (left.length) await updateJob(j.job_id, (/** @type {any} */ o) => ({ unattributed_processes: [...(o.unattributed_processes ?? []), ...left.map(({ pid, started }) => ({ pid, started }))] }));
+      if (left.length) throw new UserError(`process ${left.map((p) => p.pid).join(", ")} may be left over from ${j.job_id} and could still write in ${workDir}. Check and stop it, or use --worktree`);
+      await updateJob(j.job_id, () => ({ cleanup_unchecked: false }));
+    }
+  }
   const job = await withStoreLock(() => {
     if (mode === "write") {
       for (const j of listJobs()) {
         if (j.permission_mode !== "write" || j.working_directory !== workDir) continue;
         if (ACTIVE.has(j.status)) throw new UserError(`job ${j.job_id} is already writing in ${workDir}. Wait for it, cancel it, or use --worktree`);
-        const alive = (j.unattributed_processes ?? []).filter(sameIdentity);
+        if (j.cleanup_unchecked) throw new UserError(`job ${j.job_id} ended just now and has to be checked for processes it left. Try again`);
+        const alive = (j.unattributed_processes ?? []).filter(mayBeAlive);
         if (alive.length) throw new UserError(`process ${alive.map((/** @type {any} */ p) => p.pid).join(", ")} may be left over from ${j.job_id} and could still write in ${workDir}. Check and stop it, or use --worktree`);
       }
     }
