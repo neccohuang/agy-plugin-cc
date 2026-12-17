@@ -1,10 +1,13 @@
 // @ts-check
 // One agy run: prompts go in as NDJSON on stdin, events come out as NDJSON.
 import { spawn } from "node:child_process";
+import { trackProcesses } from "../jobs/leftovers.mjs";
 import { terminateTree } from "../jobs/process.mjs";
 
 /** How often a run may continue after agy aborted a turn over a refused action. */
 export const MAX_RECOVERIES = 6;
+/** agy may wait for background commands after its answer; it gets this long to exit. */
+const EXIT_GRACE_MS = 60_000;
 
 /**
  * @typedef {{ command: string, exitCode: number|null, output: string }} CommandRun
@@ -13,6 +16,7 @@ export const MAX_RECOVERIES = 6;
  *   exitCode: number|null, terminated: "cancelled"|"timeout"|null, recoveries: number,
  *   commands: CommandRun[], refused: string[], searches: string[],
  *   usage: Record<string, number>|null,
+ *   leftovers: { stopped: { pid: number, command: string }[], uncertain: { pid: number, started: string, command: string }[] },
  * }} Outcome
  */
 
@@ -28,7 +32,8 @@ function recoveryPrompt(refused) {
 
 /**
  * @param {{
- *  binary: string, cwd: string, prompt: string, settings: object, env: Record<string,string>,
+ *  binary: string, cwd: string, prompt: string, settings: object, env: Record<string,string|undefined>,
+ *  jobId?: string|null,
  *  model?: string|null, effort?: string|null, schema?: object|null, conversationId?: string|null,
  *  timeoutMs: number, signal?: AbortSignal, onEvent?: (e: any) => void,
  * }} o
@@ -44,16 +49,19 @@ export function runAgy(o) {
   const onEvent = o.onEvent ?? (() => {});
 
   /** @type {Outcome} */
-  const out = { text: "", structured: null, conversationId: o.conversationId ?? null, error: null, exitCode: null, terminated: null, recoveries: 0, commands: [], refused: [], searches: [], usage: null };
+  const out = { text: "", structured: null, conversationId: o.conversationId ?? null, error: null, exitCode: null, terminated: null, recoveries: 0, commands: [], refused: [], searches: [], usage: null, leftovers: { stopped: [], uncertain: [] } };
   /** @type {string[]} refused since the last message we sent */
   let refusedNow = [];
   let stderr = "";
-  let gotResult = false;
+  let answered = false; // the latest message has its final result
+  /** @type {NodeJS.Timeout|undefined} */
+  let exitTimer;
   /** @type {Map<number, string>} */
   const texts = new Map();
 
   return new Promise((resolve) => {
     const child = spawn(o.binary, args, { cwd: o.cwd, env: o.env, stdio: ["pipe", "pipe", "pipe"] });
+    const tracker = child.pid ? trackProcesses(child.pid, { jobId: o.jobId ?? null, cwd: o.cwd }) : null;
     /** @type {Promise<unknown>|null} */
     let stopping = null;
     const stop = (/** @type {"cancelled"|"timeout"} */ why) => {
@@ -77,6 +85,7 @@ export function runAgy(o) {
         }
         return;
       }
+      if (s.tool_name && s.state === "ACTIVE") tracker?.commandStarted();
       if (!s.tool_name || s.state === "ACTIVE") return;
       const params = s.tool_info?.parameters ?? {};
       const target = String(params.CommandLine ?? params.Path ?? params.query ?? "");
@@ -96,7 +105,7 @@ export function runAgy(o) {
     };
 
     const onResult = (/** @type {any} */ r) => {
-      gotResult = true;
+      answered = true;
       if (r.conversation_id) out.conversationId = r.conversation_id;
       if (r.usage) out.usage = r.usage;
       out.text = String(r.response ?? "").trim();
@@ -107,6 +116,7 @@ export function runAgy(o) {
       const unfinished = !out.error && !out.text && (denied.length || refusedNow.length);
       if (unfinished && out.recoveries < MAX_RECOVERIES && !out.terminated) {
         out.recoveries++;
+        answered = false;
         onEvent({ type: "recovery", attempt: out.recoveries, refused: refusedNow.length ? refusedNow : denied });
         child.stdin.write(message(recoveryPrompt(refusedNow.length ? refusedNow : denied)));
         refusedNow = [];
@@ -115,6 +125,9 @@ export function runAgy(o) {
       if (unfinished) out.error = `agy stopped without an answer because actions were refused: ${(out.refused.length ? out.refused : denied).join("; ")}`;
       else if (!out.error && !out.text && !out.structured) out.error = "agy returned an empty answer";
       child.stdin.end();
+      exitTimer = setTimeout(() => {
+        if (child.pid) stopping ??= terminateTree(child.pid);
+      }, EXIT_GRACE_MS);
     };
 
     let buf = "";
@@ -148,12 +161,17 @@ export function runAgy(o) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(exitTimer);
       o.signal?.removeEventListener("abort", onAbort);
+      const stoppedByUs = !!stopping;
       if (stopping) await stopping;
+      // Before anyone looks at the files: these could still be writing.
+      if (tracker) out.leftovers = await tracker.finish();
       out.exitCode = code;
       if (spawnError) out.error = `could not start agy: ${spawnError}`;
       else if (out.terminated) out.error = out.terminated === "timeout" ? `timed out after ${Math.round(o.timeoutMs / 1000)}s` : "cancelled";
-      else if (code !== 0 || !gotResult) out.error = out.error ?? `agy exited with code ${code}`;
+      else if (!answered) out.error = code === 0 ? "agy ended without an answer" : `agy exited with code ${code}`;
+      else if (code !== 0 && !stoppedByUs) out.error ??= `agy exited with code ${code}`;
       if (out.error && !out.terminated) {
         const detail = stderr.split("\n").filter((l) => /^(AGY_ERROR|error:|warning:)/i.test(l.trim())).slice(-3).join(" | ");
         if (detail && !detail.includes(out.error)) out.error += ` (${detail.slice(0, 1000)})`;
@@ -162,6 +180,8 @@ export function runAgy(o) {
     };
     child.on("error", (err) => finish(null, err.message));
     child.on("close", (code) => finish(code, null));
+    // A leftover process may hold the pipes open, so "close" might never come.
+    child.on("exit", (code) => setTimeout(() => finish(code, null), 3000));
     child.stdin.write(message(o.prompt));
   });
 }

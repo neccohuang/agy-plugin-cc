@@ -30,6 +30,32 @@ export function agyEnv(extra = {}) {
   return { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => keep.test(k))), NO_COLOR: "1", AGY_PLUGIN_DEPTH: "1", ...extra };
 }
 
+/**
+ * Environment for a job that runs commands. They inherit it, so a key in it
+ * could be printed by `env`, whatever the file rules say.
+ * @param {Record<string,string>} extra @param {{ allowKey?: boolean }} [o]
+ * @returns {{ env: Record<string,string|undefined>, warnings: string[] }}
+ */
+export function writeJobEnv(extra, { allowKey = false } = {}) {
+  const env = /** @type {Record<string,string|undefined>} */ (agyEnv(extra));
+  const warnings = [];
+  if (env.GEMINI_API_KEY) {
+    const { GEMINI_API_KEY, ...without } = env;
+    const bin = findAgy();
+    // Checked without the key, which might otherwise count as signed in.
+    const signedIn = !!bin && spawnSync(bin, ["login", "--status"], { env: without, timeout: 30000, stdio: "ignore" }).status === 0;
+    if (signedIn) return { env: without, warnings: [...warnings, ...proxyWarning(without)] };
+    if (!allowKey) throw new Error("agy is only authenticated by GEMINI_API_KEY, and commands run by a --write job could read that key. Sign in with `agy login`, or accept the risk with `/agy:setup --allow-key-in-write-jobs`");
+    warnings.push("commands run by this job could read GEMINI_API_KEY");
+  }
+  return { env, warnings: [...warnings, ...proxyWarning(env)] };
+}
+
+/** The proxy is needed to reach the model, however agy is signed in. @param {Record<string,string|undefined>} env */
+function proxyWarning(env) {
+  return Object.entries(env).some(([k, v]) => /_proxy$/i.test(k) && /\/\/[^/@\s]+@/.test(v ?? "")) ? ["commands run by this job could read the password in your proxy settings"] : [];
+}
+
 /** @param {string[]} args */
 export function agyQuery(args, timeout = 30000) {
   const bin = findAgy();

@@ -11,6 +11,7 @@ export const DEFAULTS = {
   language: /** @type {string|null} */ (null), // null: follow the request
   timeoutSeconds: 1800,
   maxConcurrentJobs: 3,
+  allowKeyInWriteJobs: false, // see writeJobEnv
   reviewGate: /** @type {Record<string, boolean>} */ ({}), // by project id
 };
 

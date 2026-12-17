@@ -60,7 +60,8 @@ ${redact(String(input.last_assistant_message ?? "")).slice(0, 8000)}
 <changes files="${ctx.files.length}">
 ${diff.length > INLINE_LIMIT ? `${diff.slice(0, INLINE_LIMIT)}\n[diff cut here. All changed files, read the rest directly:\n${ctx.files.slice(0, 300).join("\n")}]` : diff}
 </changes>${config.language ? `\n\nWrite the reason in ${config.language}.` : ""}`;
-  const r = await runAgy({ binary, cwd: root, prompt, settings: buildSettings({ mode: "read-only", workDir: root }), env: agyEnv(), model: config.model, effort: config.effort, schema: GATE_SCHEMA, timeoutMs: TIMEOUT_MS });
+  const { settings } = await buildSettings({ mode: "read-only", workDir: root });
+  const r = await runAgy({ binary, cwd: root, prompt, settings, env: agyEnv(), model: config.model, effort: config.effort, schema: GATE_SCHEMA, timeoutMs: TIMEOUT_MS });
   if (r.error || !r.structured) return emit({ systemMessage: `Agy review gate skipped: ${redact(r.error ?? "no decision")}` });
   if (r.structured.decision !== "block") return save(0);
   save(blocks + 1);

@@ -58,41 +58,63 @@ export function appendPrivate(file, line) {
 }
 
 /**
- * Cross-process mutex using an exclusive mkdir. Stale locks (holder pid dead or
- * older than staleMs) are broken.
+ * Cross-process mutex without ever deleting a lock someone may hold. Each
+ * holder owns a numbered file; the highest number is the current one. When it
+ * is free or its owner is gone, the next number is created, which only one
+ * process can do.
+ * @template T
+ * @param {string} dir @param {() => T | Promise<T>} fn
+ * @returns {Promise<T>}
  */
-export async function withLock(lockDir, fn, { timeoutMs = 15000, staleMs = 600000 } = {}) {
+export async function withLock(dir, fn, { timeoutMs = 15000 } = {}) {
+  ensurePrivateDir(dir);
+  const numbers = () => fs.readdirSync(dir).filter((n) => /^\d+$/.test(n)).map(Number).sort((a, b) => b - a);
   const start = Date.now();
-  ensurePrivateDir(path.dirname(lockDir));
+  let mine = 0;
   for (;;) {
-    try {
-      fs.mkdirSync(lockDir, { mode: 0o700 });
-      fs.writeFileSync(path.join(lockDir, "owner"), String(process.pid), { mode: 0o600 });
-      break;
-    } catch (err) {
-      if (/** @type {any} */ (err).code !== "EEXIST") throw err;
-      let stale = false;
+    const top = numbers()[0] ?? 0;
+    if (!top || (await isFree(path.join(dir, String(top))))) {
+      const tmp = path.join(dir, `tmp-${process.pid}-${randomBytes(4).toString("hex")}`);
+      fs.writeFileSync(tmp, JSON.stringify({ pid: process.pid, at: Date.now() }), { mode: 0o600 });
       try {
-        const st = fs.statSync(lockDir);
-        const owner = Number(fs.readFileSync(path.join(lockDir, "owner"), "utf8"));
-        stale = Date.now() - st.mtimeMs > staleMs || (Number.isInteger(owner) && owner > 0 && !pidAlive(owner));
-      } catch {
-        // owner file not yet written; treat as fresh unless old
-        try { stale = Date.now() - fs.statSync(lockDir).mtimeMs > staleMs; } catch { stale = false; }
+        fs.linkSync(tmp, path.join(dir, String(top + 1))); // fails if it exists; never half written
+        mine = top + 1;
+      } catch (err) {
+        if (/** @type {any} */ (err).code !== "EEXIST") throw err;
+      } finally {
+        fs.rmSync(tmp, { force: true });
       }
-      if (stale) {
-        fs.rmSync(lockDir, { recursive: true, force: true });
-        continue;
-      }
-      if (Date.now() - start > timeoutMs) throw new Error(`timed out waiting for lock ${lockDir}`);
-      await new Promise((r) => setTimeout(r, 50 + Math.random() * 100));
+      // We may have looked long ago: a higher number means we are too late.
+      if (mine && numbers()[0] === mine) break;
+      if (mine) fs.rmSync(path.join(dir, String(mine)), { force: true });
+      mine = 0;
     }
+    if (Date.now() - start > timeoutMs) throw new Error(`timed out waiting for lock ${dir}`);
+    await new Promise((r) => setTimeout(r, 20 + Math.random() * 80));
   }
   try {
+    // Old numbers stay for a while, so a slow reader still sees the order.
+    for (const n of numbers()) if (n < mine - 50) fs.rmSync(path.join(dir, String(n)), { force: true });
     return await fn();
   } finally {
-    fs.rmSync(lockDir, { recursive: true, force: true });
+    writeFileAtomic(path.join(dir, String(mine)), JSON.stringify({ free: true }));
   }
+}
+
+/** @param {string} file */
+async function isFree(file) {
+  let o;
+  try {
+    o = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    return false; // replaced or removed right now; look again
+  }
+  if (o.free || !pidAlive(o.pid)) return true;
+  if (Date.now() - o.at < 5000) return false;
+  // The number may belong to another program by now.
+  const { processIdentity } = await import("../jobs/process.mjs");
+  const id = processIdentity(o.pid);
+  return !id || Date.parse(id.started) > o.at + 2000;
 }
 
 export function pidAlive(pid) {

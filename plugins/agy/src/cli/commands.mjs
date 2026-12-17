@@ -42,6 +42,7 @@ export const OTHER_FLAGS = {
   "max-jobs": { type: "number" },
   "enable-review-gate": { type: "boolean" },
   "disable-review-gate": { type: "boolean" },
+  "allow-key-in-write-jobs": { type: "boolean" },
   "delete-branch": { type: "boolean" },
   "discard-ignored": { type: "boolean" },
   session: { type: "string" },
@@ -66,7 +67,7 @@ export const HELP = `## Agy plugin
 | \`/agy:status [job-id] [--all]\` · \`/agy:result [job-id] [--diff]\` · \`/agy:cancel [job-id]\` | manage jobs |
 | \`/agy:cleanup <job-id> [--delete-branch]\` | remove the worktree of a job |
 | \`/agy:models\` · \`/agy:usage\` | available models · remaining quota |
-| \`/agy:setup [--model <id>] [--effort <level>] [--language <name>] [--timeout <s>] [--max-jobs <n>] [--enable-review-gate\\|--disable-review-gate]\` | check the installation, change defaults |
+| \`/agy:setup [--model <id>] [--effort <level>] [--language <name>] [--timeout <s>] [--max-jobs <n>] [--allow-key-in-write-jobs] [--enable-review-gate\\|--disable-review-gate]\` | check the installation, change defaults |
 
 Job options, always **before** the text: \`--write\` \`--background\` \`--model <id>\` \`--effort ${EFFORTS.join("|")}\` \`--timeout <s>\` \`--scope <folder>\` (repeatable) \`--worktree\` (with \`--include-uncommitted\` or \`--exclude-uncommitted\`)`;
 
@@ -230,6 +231,7 @@ export function setup(flags) {
     if (!Number.isInteger(flags["max-jobs"]) || flags["max-jobs"] < 1 || flags["max-jobs"] > 10) throw new UserError("--max-jobs must be 1-10");
     patch.maxConcurrentJobs = flags["max-jobs"];
   }
+  if (flags["allow-key-in-write-jobs"] !== undefined) patch.allowKeyInWriteJobs = flags["allow-key-in-write-jobs"];
   const { id, root } = currentProject();
   if (flags["enable-review-gate"] && flags["disable-review-gate"]) throw new UserError("choose one of --enable-review-gate and --disable-review-gate");
   if (flags["enable-review-gate"] || flags["disable-review-gate"]) patch.reviewGate = { ...loadConfig().reviewGate, [id]: !!flags["enable-review-gate"] };
@@ -251,6 +253,7 @@ export function setup(flags) {
     `- timeout: ${c.timeoutSeconds}s · parallel jobs: ${c.maxConcurrentJobs}`,
     `- review gate for ${root}: ${c.reviewGate[id] ? "on" : "off"}`,
   ];
+  if (c.allowKeyInWriteJobs) out.push("", "⚠ Commands of --write jobs may read GEMINI_API_KEY if agy is not signed in. Turn this off with `--allow-key-in-write-jobs=false`.");
   const own = readJson(path.join(os.homedir(), ".gemini/antigravity-cli/settings.json"), {})?.permissions?.allow ?? [];
   if (own.some((/** @type {string} */ r) => /^(write_file|command)\(/.test(r))) out.push("", `⚠ Your own agy settings always allow: ${own.join(", ")}. These may also apply to jobs started with --write.`);
   if (c.reviewGate[id]) out.push("", "⚠ With the gate on, agy reviews changed code every time Claude stops. This uses quota and can keep Claude working longer.");

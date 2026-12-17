@@ -27,6 +27,7 @@ async function main() {
   for (const job of listJobs()) {
     if (!ACTIVE.has(job.status) || job.permission_mode !== "write") continue;
     if (job.worker && !isSameProcess(job.worker)) continue;
+    if (!job.worker && Date.now() - Date.parse(job.created_at) > 15000) continue; // never started
     const areas = job.scope?.length ? job.scope.map((/** @type {string} */ s) => path.join(job.working_directory, s)) : [job.working_directory];
     if (!areas.some((/** @type {string} */ a) => real === a || real.startsWith(a + path.sep))) continue;
     process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: `Agy job ${job.job_id} is writing in ${job.working_directory} right now, so this edit may conflict. Wait for it (/agy:status ${job.job_id}) or cancel it first.` } }));

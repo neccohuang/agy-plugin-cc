@@ -68,7 +68,11 @@ Claude 也能透過 subagent `agy:agy-agent` 自行把工作分給 agy，例如�
 | `--write` | ✅ | ✅ 限專案或 `--scope` | ✅ 在 sandbox 中 | 只有搜尋，指令不能連網 |
 | `research` | ❌ | ❌ | ❌ | 只有搜尋 |
 
-- `.env`、金鑰等機密檔不會放進審查內容，agy 與它執行的指令也無法讀取。依檔名判斷，寫在一般程式碼裡的密碼無法辨識。
+- `.env`、`*.pem`、`*.key`、`credentials.json` 等機密檔不會放進審查內容，agy 與它執行的指令也不能讀取，包含子資料夾和被 git 忽略的資料夾。無法可靠檢查整個專案時，任務不會啟動。
+- 這些檔案如果曾經 commit 或 staged，`--write` 任務就不能讀取 git 資料，因此 `git log`、`git diff` 也不能用，結果中會說明。
+- **擋不住的情況**：保護只依**檔名**判斷，寫在一般程式碼裡的密碼無法辨識；`git add` 後又移除、從未 commit 的檔案，也可能還留在 git 的儲存區；`node_modules` 等套件資料夾只檢查 `.env` 和 `.npmrc` 這類設定檔。
+- 如果環境中有 `GEMINI_API_KEY`，`--write` 任務會改用 agy 的登入，不把金鑰交給指令。沒有登入時會拒絕執行，除非設定 `--allow-key-in-write-jobs`。代理伺服器網址中的密碼無法隱藏，只會警告。
+- 任務結束時，會停止 agy 留下的背景程序。無法確定歸屬的只會列出，需由您自己處理，處理前不能在同一個資料夾開始新的 `--write` 任務。
 - `.git`、`.claude`、`.github/workflows`、`.husky` 等設定不能修改。外掛不會 push 或 merge；只有 `--worktree` 任務會在自己的分支上 commit。
 - `--write` 不能連網，因此 agy 無法安裝套件，請先自行安裝。
 - sandbox 允許指令寫入系統暫存目錄。
@@ -78,15 +82,15 @@ Claude 也能透過 subagent `agy:agy-agent` 自行把工作分給 agy，例如�
 
 ## 結果的可信度
 
-「Files changed」、「Commands run」與 exit code 由外掛從 git 和實際執行紀錄取得。`<agy-output>` 內是模型自己的說法，請自行判斷。審查結果中的檔案與行號會另外核對，不存在時會標示 ⚠。
+「Files changed」、「Commands run」與 exit code 由外掛從 git 和實際執行紀錄取得。被 git 忽略的檔案有變動時會另外列出，套件與快取資料夾不檢查，會標為 not checked。`<agy-output>` 內是模型自己的說法，請自行判斷。審查結果中的檔案與行號會另外核對，不存在時會標示 ⚠。
 
 ## 驗證狀態
 
 2026-12-17，macOS、agy 1.5.32、Claude Code 2.1.351：
 
-- **真實 agy**：修 bug 並跑測試、`--scope`、越權寫入與連網、讀取 `.env`、260 KB 的審查、研究、取消後無殘留程序、停止前審查。
+- **真實 agy**：修 bug 並跑測試、`--scope`、越權寫入與連網、讀取 `.env` 與 git 歷史、背景程序清理、260 KB 的審查、研究、取消後無殘留程序、停止前審查。
 - **真實 Claude Code**：`/agy` 與 `/agy:agy` 自然語言。
-- **只用模擬的 agy 測試**：worktree、resume、transfer、逾時、額度用完。
+- **只用模擬的 agy 測試**：worktree、resume（真實 agy 只試過唯讀任務）、transfer、逾時、額度用完、API Key 與代理伺服器。
 - **尚未驗證**：Linux、subagent 委派、`--background` 的完成通知、透過 marketplace 安裝、長時間的大型任務。
 
 ## 授權

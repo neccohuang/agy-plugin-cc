@@ -50,9 +50,12 @@ export function createJobWorktree({ cwd, jobId, uncommitted }) {
 
   let baseCommit = base;
   let includedUncommitted = 0;
+  let skippedSecrets = /** @type {string[]} */ ([]);
   if (dirty.length && uncommitted === "include") {
     // Copy tracked modifications as a binary patch (staged + unstaged), then untracked files.
-    const patch = git(cwd, ["diff", "--binary", "HEAD"]).stdout;
+    // Credentials are left out: a commit would keep them in the history.
+    skippedSecrets = [...new Set([...git(cwd, ["diff", "--name-only", "-z", "HEAD"]).stdout.split("\0"), ...dirty.map((e) => e.path)])].filter((f) => f && isSecretPath(f));
+    const patch = git(cwd, ["diff", "--binary", "HEAD", "--", ".", ...skippedSecrets.map((f) => `:(exclude,literal)${f}`)]).stdout;
     if (patch) git(wtPath, ["apply", "--whitespace=nowarn", "-"], { input: patch, allowFail: false });
     const srcRoot = git(cwd, ["rev-parse", "--show-toplevel"]).stdout.trim();
     for (const e of dirty.filter((x) => x.code === "??")) {
@@ -65,20 +68,25 @@ export function createJobWorktree({ cwd, jobId, uncommitted }) {
       fs.copyFileSync(from, to);
     }
     git(wtPath, ["add", "-A"], { allowFail: false });
-    git(wtPath, [...commitArgs(wtPath), "commit", "--no-verify", "-q", "-m", `agy(${jobId}): snapshot of uncommitted changes used as task base`], { allowFail: false });
+    if (statusEntries(wtPath).length) git(wtPath, [...commitArgs(wtPath), "commit", "--no-verify", "-q", "-m", `agy(${jobId}): snapshot of uncommitted changes used as task base`], { allowFail: false });
     baseCommit = headCommit(wtPath);
-    includedUncommitted = dirty.length;
+    includedUncommitted = dirty.length - skippedSecrets.length;
   }
-  return { path: wtPath, branch, baseCommit, originalHead: base, mainRoot, includedUncommitted };
+  return { path: wtPath, branch, baseCommit, originalHead: base, mainRoot, includedUncommitted, skippedSecrets };
 }
 
-/** Commit the job's changes on its own branch (never on the user's branch). */
-export function commitJobChanges({ wtPath, jobId, message, expectedBranch }) {
+/** Every path a commit of this worktree would contain. @param {string} wtPath */
+export function pendingPaths(wtPath) {
+  return [...new Set(statusEntries(wtPath).flatMap((e) => (e.from ? [e.path, e.from] : [e.path])))];
+}
+
+/** Commit exactly the checked paths on the job's own branch (never on the user's branch). */
+export function commitJobChanges({ wtPath, jobId, message, expectedBranch, paths }) {
   const branch = currentBranch(wtPath);
   if (!branch || branch !== expectedBranch) return { commit: null, reason: `refusing to commit: worktree is on ${branch ?? "detached HEAD"}, expected ${expectedBranch}` };
   if (["main", "master"].includes(branch)) return { commit: null, reason: "refusing to commit on main/master" };
-  if (!statusEntries(wtPath).length) return { commit: null, reason: "no changes" };
-  git(wtPath, ["add", "-A"], { allowFail: false });
+  if (!paths.length) return { commit: null, reason: "no changes" };
+  git(wtPath, ["--literal-pathspecs", "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"], { input: paths.join("\0"), allowFail: false });
   git(wtPath, [...commitArgs(wtPath), "commit", "--no-verify", "-q", "-m", `agy(${jobId}): ${message.split("\n")[0].slice(0, 72)}`], { allowFail: false });
   return { commit: headCommit(wtPath) };
 }

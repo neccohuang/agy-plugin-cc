@@ -57,6 +57,9 @@ export function renderResult(job, r, { diff = null } = {}) {
     if (r.files_changed === null) out.push("- unknown");
     else if (!r.files_changed.length) out.push("- none");
     else out.push(...r.files_changed.slice(0, 50).map((/** @type {string} */ f) => `- ${f}`), ...(r.files_changed.length > 50 ? [`- and ${r.files_changed.length - 50} more`] : []));
+    const ig = r.ignored_files;
+    if (ig?.changed.length) out.push(`- ignored by git: ${ig.changed.slice(0, 20).join(", ")}${ig.changed.length > 20 ? ` and ${ig.changed.length - 20} more` : ""}`);
+    if (ig && (ig.skipped.length || !ig.complete)) out.push(`- not checked: ${[...ig.skipped.slice(0, 8), ...(ig.skipped.length > 8 ? [`${ig.skipped.length - 8} more folders`] : []), ...(ig.complete ? [] : ["some ignored files"])].join(", ")}`);
     if (job.worktree) out.push(`- worktree: ${job.worktree} (branch ${job.branch}${r.commit ? `, commit ${r.commit.slice(0, 10)}` : ""})`);
   }
   if (r.commands?.length) out.push("", "**Commands run** (real exit codes)", ...r.commands.slice(-20).map((/** @type {any} */ c) => `- \`${c.command.replace(/\s+/g, " ").replace(/`/g, "'").slice(0, 160)}\` → exit ${c.exitCode}`));

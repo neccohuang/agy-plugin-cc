@@ -127,6 +127,7 @@ export async function prepareJob(req) {
       throw new UserError(/** @type {Error} */ (err).message);
     }
     workDir = wt.path;
+    if (wt.skippedSecrets.length) warnings.push(`not copied to the worktree because they may hold credentials: ${wt.skippedSecrets.slice(0, 10).join(", ")}`);
   }
   if (mode === "write" && !repoRoot(workDir)) warnings.push("not a git repository: there is no diff and no undo. Run git init and commit first");
 

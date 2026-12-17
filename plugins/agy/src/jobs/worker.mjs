@@ -2,13 +2,14 @@
 // Detached worker: waits for a slot, runs agy, collects facts and closes the job.
 import path from "node:path";
 import { loadConfig } from "../util/config.mjs";
-import { changedFiles, snapshotDir } from "../util/dir-snapshot.mjs";
-import { agyEnv, findAgy } from "../agy/cli.mjs";
+import { changedFiles, snapshotDir, snapshotIgnored } from "../util/dir-snapshot.mjs";
+import { isSecretPath } from "../util/secrets.mjs";
+import { agyEnv, findAgy, writeJobEnv } from "../agy/cli.mjs";
 import { parseQuestion, REVIEW_SCHEMA } from "../agy/prompts.mjs";
 import { runAgy } from "../agy/run.mjs";
 import { buildSettings, violations } from "../agy/settings.mjs";
-import { changedBetween, diffAgainst, git, headCommit, headOrEmptyTree, repoRoot, snapshot, statusEntries } from "../git/git.mjs";
-import { commitJobChanges, mergeAdvice } from "../git/worktree.mjs";
+import { changedBetween, diffAgainst, git, headCommit, headOrEmptyTree, ignoredFiles, repoRoot, snapshot, statusEntries } from "../git/git.mjs";
+import { commitJobChanges, mergeAdvice, pendingPaths } from "../git/worktree.mjs";
 import { REVIEW_KINDS } from "./launcher.mjs";
 import { processIdentity } from "./process.mjs";
 import { appendEvent, nowIso, pruneHistory, readJob, readJobFile, TERMINAL, tryAcquireSlot, updateJob, writeJobFile } from "./store.mjs";
@@ -41,8 +42,18 @@ export async function runWorker(jobId) {
   let error = null;
   /** @type {(() => string[]|null)} */
   let changes = () => [];
+  /** @type {() => ReturnType<typeof snapshotIgnored>} */
+  const ignoredNow = () => snapshotIgnored(workDir, ignoredFiles(workDir));
+  /** @type {ReturnType<typeof snapshotIgnored>|null} */
+  let ignoredBefore = null;
   try {
+    const config = loadConfig();
+    const rules = await buildSettings({ mode: job.permission_mode, workDir, scope, inputDir: job.input_dir });
+    const extra = { AGY_PLUGIN_JOB_ID: jobId };
+    const env = write ? writeJobEnv(extra, { allowKey: config.allowKeyInWriteJobs }) : { env: agyEnv(extra), warnings: [] };
+    warnings.push(...rules.warnings, ...env.warnings);
     if (write) {
+      if (isGit) ignoredBefore = ignoredNow();
       const before = isGit ? snapshot(workDir) : snapshotDir(workDir);
       changes = () => {
         if (isGit) return changedBetween(workDir, /** @type {any} */ (before), snapshot(workDir));
@@ -57,8 +68,9 @@ export async function runWorker(jobId) {
       binary,
       cwd: workDir,
       prompt: readJobFile(jobId, "prompt.md") ?? job.task,
-      settings: buildSettings({ mode: job.permission_mode, workDir, scope, inputDir: job.input_dir }),
-      env: agyEnv({ AGY_PLUGIN_JOB_ID: jobId }),
+      settings: rules.settings,
+      env: env.env,
+      jobId,
       model: job.model,
       effort: job.effort,
       schema: review ? REVIEW_SCHEMA : null,
@@ -77,6 +89,11 @@ export async function runWorker(jobId) {
   /** @type {string[]|null} */
   let files = [];
   let commit = null;
+  /** @type {{ changed: string[], skipped: string[], complete: boolean }|null} */
+  let ignored = null;
+  const { stopped = [], uncertain = [] } = outcome?.leftovers ?? {};
+  if (stopped.length) warnings.push(`stopped ${stopped.length} process(es) that agy had left running: ${stopped.slice(0, 5).map((p) => p.command.slice(0, 80)).join("; ")}`);
+  if (uncertain.length) warnings.push(`these processes may have been left by agy and are still running; check them yourself: ${uncertain.slice(0, 5).map((p) => `${p.pid} (${p.command.slice(0, 80)})`).join("; ")}`);
   let merge = null;
   if (write) {
     try {
@@ -86,7 +103,16 @@ export async function runWorker(jobId) {
         const base = job.worktree ? job.base_commit : headOrEmptyTree(workDir);
         writeJobFile(jobId, "diff.patch", job.worktree ? diffAgainst(workDir, base) : diffOf(workDir, base, files));
       }
-      const bad = violations(files ?? [], workDir, scope);
+      if (ignoredBefore) {
+        const after = ignoredNow();
+        ignored = { changed: changedFiles(ignoredBefore.files, after.files), skipped: [...new Set([...ignoredBefore.skipped, ...after.skipped])].sort(), complete: ignoredBefore.complete && after.complete };
+        // A file that only became ignored or tracked is in the other list already.
+        ignored.changed = ignored.changed.filter((f) => !files?.includes(f));
+        // Claude Code itself writes here while a job runs.
+        const own = ignored.changed.filter((f) => f.startsWith(".claude/"));
+        if (own.length) warnings.push(`changed during the job, probably by Claude Code itself: ${own.slice(0, 5).join(", ")}`);
+      }
+      const bad = violations([...(files ?? []), ...(ignored?.changed.filter((f) => !f.startsWith(".claude/")) ?? [])], workDir, scope);
       if (bad.length) error = `files outside the allowed area were changed: ${bad.join(", ")}`;
     } catch (err) {
       files = null;
@@ -102,17 +128,23 @@ export async function runWorker(jobId) {
 
   if (job.worktree && write) {
     try {
-      if (status === "completed" && files?.length) {
-        const c = commitJobChanges({ wtPath: workDir, jobId, message: job.task, expectedBranch: job.branch });
-        commit = c.commit;
-        if (!commit) warnings.push(`not committed: ${c.reason}`);
+      // Everything a commit would contain, also from before this job was resumed.
+      const pending = pendingPaths(workDir);
+      const blocked = [...new Set([...violations(pending, workDir, scope), ...pending.filter(isSecretPath)])];
+      if (status === "completed" && files !== null && pending.length) {
+        if (blocked.length) warnings.push(`nothing was committed, because the worktree contains changes that are not allowed in a commit (outside the scope, protected or possible credentials): ${blocked.slice(0, 10).join(", ")}. Check them in ${workDir}`);
+        else {
+          const c = commitJobChanges({ wtPath: workDir, jobId, message: job.task, expectedBranch: job.branch, paths: pending });
+          commit = c.commit;
+          if (!commit) warnings.push(`not committed: ${c.reason}`);
+        }
       } else if (files?.length) warnings.push("the changes are left uncommitted in the worktree");
       if (commit) merge = mergeAdvice({ mainRoot: job.project_root, branch: job.branch, baseCommit: job.base_commit }).advice;
     } catch (err) {
       warnings.push(`worktree follow-up failed: ${/** @type {Error} */ (err).message}`);
     }
   }
-  return finish(jobId, { status, error, outcome, files, question, commit, merge, warnings, head: isGit ? headCommit(workDir) : null });
+  return finish(jobId, { status, error, outcome, files, ignored, uncertain, question, commit, merge, warnings, head: isGit ? headCommit(workDir) : null });
 }
 
 /** @param {string} root @param {string} base @param {string[]} files */
@@ -124,7 +156,7 @@ function diffOf(root, base, files) {
 }
 
 /** @param {string} jobId @param {any} r */
-async function finish(jobId, { status, error = null, outcome = null, files = [], question = null, commit = null, merge = null, warnings = [], head = null }) {
+async function finish(jobId, { status, error = null, outcome = null, files = [], ignored = null, uncertain = [], question = null, commit = null, merge = null, warnings = [], head = null }) {
   writeJobFile(jobId, "result.json", {
     status,
     error,
@@ -132,6 +164,7 @@ async function finish(jobId, { status, error = null, outcome = null, files = [],
     review: outcome?.structured ?? null,
     question,
     files_changed: files,
+    ignored_files: ignored,
     commands: outcome?.commands ?? [],
     searches: outcome?.searches ?? [],
     refused: outcome?.refused ?? [],
@@ -143,7 +176,7 @@ async function finish(jobId, { status, error = null, outcome = null, files = [],
     head,
   });
   appendEvent(jobId, { type: "finished", status, error });
-  await updateJob(jobId, (/** @type {any} */ j) => ({ status, error, finished_at: nowIso(), exit_code: outcome?.exitCode ?? null, conversation_id: outcome?.conversationId ?? j.conversation_id }));
+  await updateJob(jobId, (/** @type {any} */ j) => ({ status, error, finished_at: nowIso(), ...(uncertain.length ? { unattributed_processes: uncertain.map((/** @type {any} */ p) => ({ pid: p.pid, started: p.started })) } : {}), exit_code: outcome?.exitCode ?? null, conversation_id: outcome?.conversationId ?? j.conversation_id }));
   try {
     pruneHistory();
   } catch {}

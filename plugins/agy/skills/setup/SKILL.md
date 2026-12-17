@@ -1,7 +1,7 @@
 ---
 name: setup
 description: Check the agy installation and change the defaults of the plugin
-argument-hint: '[--model <id>] [--effort <level>] [--language <name>] [--timeout <seconds>] [--max-jobs <n>] [--enable-review-gate|--disable-review-gate]'
+argument-hint: '[--model <id>] [--effort <level>] [--language <name>] [--timeout <seconds>] [--max-jobs <n>] [--allow-key-in-write-jobs] [--enable-review-gate|--disable-review-gate]'
 disable-model-invocation: true
 allowed-tools: Bash(node:*)
 ---

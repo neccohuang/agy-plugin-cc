@@ -4,11 +4,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 
 const args = process.argv.slice(2);
 if (args[0] === "--version") console.log("1.5.31");
-else if (args[0] === "login") console.log("Signed in as someone@example.com (Google OAuth).");
+else if (args[0] === "login") process.env.FAKE_AGY_SIGNED_OUT ? process.exit(1) : console.log("Signed in as someone@example.com (Google OAuth).");
 else if (args[0] === "models") console.log("m-high\tModel (High)\nm-low\tModel (Low)");
 else if (args[0] === "usage") console.log("Gemini Models\tWeekly Limit Remaining\t74%\t2026-12-23T14:12:40Z");
 else run();
@@ -23,13 +23,16 @@ function run() {
   const log = process.env.FAKE_AGY_LOG;
   emit("init", { conversation_id: id, init: {} });
   let turn = 0;
+  let quit = false;
   readline.createInterface({ input: process.stdin }).on("line", (line) => {
+    if (quit) return;
     const m = JSON.parse(line);
     if (m.event !== "user" || typeof m.message?.content !== "string") return result({ status: "ERROR", error: "bad input" });
     const text = m.message.content;
     if (log) fs.appendFileSync(log, JSON.stringify({ args, cwd: process.cwd(), env: process.env, text }) + "\n");
     turn++;
     if (text.includes("DO_DENIED_ALWAYS") || (turn > 1 && process.env.FAKE_AGY_STUBBORN)) return denied();
+    if (text.includes("DO_QUIT")) { quit = true; denied(); return setTimeout(() => process.exit(0), 100); }
     if (text.includes("DO_DENIED")) return denied();
     if (text.includes("DO_WRITE")) {
       fs.writeFileSync("made.txt", "hi\n");
@@ -49,6 +52,10 @@ function run() {
     if (text.includes("DO_CRASH")) {
       process.stderr.write("AGY_ERROR: quota exhausted\n");
       process.exit(3);
+    }
+    if (text.includes("DO_LEFTOVER")) {
+      // Like real agy: own group, shell gone at once, parent is PID 1.
+      for (const c of [`exec node -e "setTimeout(()=>{},60000)"`, "exec sleep 61"]) spawnSync("sh", ["-c", `(${c}) >/dev/null 2>&1 & echo $! >> ${process.env.FAKE_AGY_PIDFILE}`], { detached: true });
     }
     if (text.includes("DO_EMPTY")) return result({});
     if (text.includes("DO_ASK")) return result({ response: "Half done.\n\nNEEDS_INPUT: Postgres or SQLite?\n" });
