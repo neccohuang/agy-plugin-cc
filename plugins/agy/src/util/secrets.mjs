@@ -22,7 +22,7 @@ export function isSecretPath(file) {
 
 /**
  * Everything below workDir that must not be read, as files or whole folders.
- * Folders that could not be checked in time are denied. Throws when no reliable
+ * Folders that could not be listed, or not in time, are denied. Throws when no reliable
  * answer is possible, because an incomplete list would look like protection.
  * @param {string} workDir
  * @param {{ budgetMs?: number, maxRules?: number }} [o]
@@ -34,6 +34,7 @@ export function secretFiles(workDir, { budgetMs = 15000, maxRules = MAX_RULES } 
   const paths = new Set(ALWAYS.map((n) => path.join(workDir, n)));
   const gitDirs = new Set();
   const packages = /** @type {string[]} */ ([]);
+  const unreadable = /** @type {string[]} */ ([]);
 
   /** @param {string[]} stack @param {boolean} inPackage @returns {string[]} folders left when time ran out */
   const walk = (stack, inPackage) => {
@@ -43,8 +44,11 @@ export function secretFiles(workDir, { budgetMs = 15000, maxRules = MAX_RULES } 
       let entries;
       try {
         entries = fs.readdirSync(dir, { withFileTypes: true });
-      } catch {
-        continue; // agy runs as the same user and cannot read it either
+      } catch (err) {
+        if (/** @type {any} */ (err).code === "ENOENT") continue; // removed just now
+        if (dir === workDir) return [dir];
+        unreadable.push(dir); // its files can still be opened by name
+        continue;
       }
       for (const e of entries) {
         const abs = path.join(dir, e.name);
@@ -71,6 +75,7 @@ export function secretFiles(workDir, { budgetMs = 15000, maxRules = MAX_RULES } 
   const unchecked = walk([workDir], false);
   if (unchecked.includes(workDir)) throw new Error("the project could not be searched for credential files, so no job was started");
   for (const p of packages) if (walk([p], true).length) unchecked.push(p);
+  unchecked.push(...unreadable);
 
   let rules = [...paths];
   if (rules.length > maxRules) rules = [...new Set(rules.map((p) => (path.dirname(p) === workDir ? p : path.dirname(p))))];

@@ -114,7 +114,8 @@ async function isFree(file) {
   // The number may belong to another program by now.
   const { processIdentity } = await import("../jobs/process.mjs");
   const id = processIdentity(o.pid);
-  return !id || Date.parse(id.started) > o.at + 2000;
+  if (!id) return !pidAlive(o.pid); // not being able to look is no proof that it is gone
+  return Date.parse(id.started) > o.at + 2000;
 }
 
 export function pidAlive(pid) {

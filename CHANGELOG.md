@@ -14,6 +14,15 @@ Fixes from a joint review by Claude, Codex and agy:
 - An abandoned queued job no longer makes every edit ask.
 - Write jobs no longer pass GEMINI_API_KEY to commands.
 
+Fixes from a second review by Codex:
+
+- Cleaning up after a job can no longer stop a program that only shares, or later received, a process group.
+- Processes that could not be stopped, or a failed check, make a write job fail instead of looking clean.
+- Folders that cannot be listed are blocked, because their files could still be read by name.
+- A lock is kept when its owner cannot be inspected.
+- A relative GOOGLE_APPLICATION_CREDENTIALS path protects the right file.
+- `--scope` is refused when git ignores too many files to verify it.
+
 Model and effort:
 
 - `/agy:models` lists each model once, with the efforts it supports, and lets you choose the default.

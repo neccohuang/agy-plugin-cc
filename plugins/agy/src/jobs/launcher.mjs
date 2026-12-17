@@ -195,7 +195,10 @@ const COMPANION = fileURLToPath(new URL("../../scripts/agy-companion.mjs", impor
 /** Detached, so it survives the Claude Code turn and session. @param {string} jobId */
 export function spawnWorker(jobId) {
   const log = fs.openSync(path.join(jobDir(jobId), "worker.log"), "a", 0o600);
-  const child = spawn(process.execPath, [COMPANION, "_worker", jobId], { detached: true, stdio: ["ignore", log, log], cwd: "/", env: process.env });
+  const env = { ...process.env };
+  // The worker and agy run in other folders, where a relative path would mean another file.
+  if (env.GOOGLE_APPLICATION_CREDENTIALS) env.GOOGLE_APPLICATION_CREDENTIALS = path.resolve(env.GOOGLE_APPLICATION_CREDENTIALS);
+  const child = spawn(process.execPath, [COMPANION, "_worker", jobId], { detached: true, stdio: ["ignore", log, log], cwd: "/", env });
   child.unref();
   fs.closeSync(log);
 }

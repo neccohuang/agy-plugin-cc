@@ -7,6 +7,7 @@
 //  - in headless mode anything that would ask aborts the whole turn (run.mjs recovers)
 //  - the terminal sandbox blocks network and .git writes, and follows the
 //    write_file / read_file rules for shell commands too
+import fs from "node:fs";
 import path from "node:path";
 import { gitDirsOf, secretFiles, secretInHistory } from "../util/secrets.mjs";
 
@@ -37,14 +38,23 @@ export async function buildSettings({ mode, workDir, scope = [], inputDir = null
   if (mode !== "research") {
     const secrets = secretFiles(workDir);
     for (const p of secrets.paths) deny.push(`read_file(${p})`, `write_file(${p})`);
-    if (secrets.unchecked.length) warnings.push(`agy had no access to folders that took too long to check for credentials: ${secrets.unchecked.slice(0, 5).map((p) => path.relative(workDir, p)).join(", ")}`);
+    if (secrets.unchecked.length) warnings.push(`agy had no access to folders that could not be checked for credentials: ${secrets.unchecked.slice(0, 5).map((p) => path.relative(workDir, p)).join(", ")}`);
     // Read-only jobs run no commands, so they lose nothing without .git.
     const why = mode === "write" ? await secretInHistory(workDir) : "";
     const gitDirs = [...secrets.gitDirs, ...(why === null ? gitDirsOf(workDir).map((d) => path.join(d, "modules")) : gitDirsOf(workDir))];
     for (const d of new Set(gitDirs)) deny.push(`read_file(${d})`, `write_file(${d})`);
     if (why) warnings.push(`git commands such as log and diff were blocked for agy, because ${why}`);
     // Only its path is in the environment, but a command could open it.
-    if (process.env.GOOGLE_APPLICATION_CREDENTIALS) deny.push(`read_file(${path.resolve(process.env.GOOGLE_APPLICATION_CREDENTIALS)})`);
+    const adc = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+    if (adc) {
+      const files = new Set([path.resolve(workDir, adc)]); // agy and its commands run there
+      for (const f of [...files]) {
+        try {
+          files.add(fs.realpathSync.native(f));
+        } catch {}
+      }
+      for (const f of files) deny.push(`read_file(${f})`, `write_file(${f})`);
+    }
   }
   const settings = {
     agentMode: "", // not "auto": no model decides about permissions

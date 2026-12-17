@@ -69,11 +69,11 @@ Claude 也能透過 subagent `agy:agy-agent` 自行把工作分給 agy，例如�
 | `--write` | ✅ | ✅ 限專案或 `--scope` | ✅ 在 sandbox 中 | 只有搜尋，指令不能連網 |
 | `research` | ❌ | ❌ | ❌ | 只有搜尋 |
 
-- `.env`、`*.pem`、`*.key`、`credentials.json` 等機密檔不會放進審查內容，agy 與它執行的指令也不能讀取，包含子資料夾和被 git 忽略的資料夾。無法可靠檢查整個專案時，任務不會啟動。
+- `.env`、`*.pem`、`*.key`、`credentials.json` 等機密檔不會放進審查內容，agy 與它執行的指令也不能讀取，包含子資料夾和被 git 忽略的資料夾。無法檢查的資料夾會整個封鎖；無法可靠檢查整個專案時，任務不會啟動。
 - 這些檔案如果曾經 commit 或 staged，`--write` 任務就不能讀取 git 資料，因此 `git log`、`git diff` 也不能用，結果中會說明。
 - **擋不住的情況**：保護只依**檔名**判斷，寫在一般程式碼裡的密碼無法辨識；`git add` 後又移除、從未 commit 的檔案，也可能還留在 git 的儲存區；`node_modules` 等套件資料夾只檢查 `.env` 和 `.npmrc` 這類設定檔。
 - 如果環境中有 `GEMINI_API_KEY`，`--write` 任務會改用 agy 的登入，不把金鑰交給指令。沒有登入時會拒絕執行，除非設定 `--allow-key-in-write-jobs`。代理伺服器網址中的密碼無法隱藏，只會警告。
-- 任務結束時，會停止 agy 留下的背景程序。無法確定歸屬的只會列出，需由您自己處理，處理前不能在同一個資料夾開始新的 `--write` 任務。
+- 任務結束時，會停止 agy 留下的背景程序。無法確定歸屬的只會列出，需由您自己處理，處理前不能在同一個資料夾開始新的 `--write` 任務。停不掉或無法檢查時，`--write` 任務會算失敗，也不會 commit。
 - `.git`、`.claude`、`.github/workflows`、`.husky` 等設定不能修改。外掛不會 push 或 merge；只有 `--worktree` 任務會在自己的分支上 commit。
 - `--write` 不能連網，因此 agy 無法安裝套件，請先自行安裝。
 - sandbox 允許指令寫入系統暫存目錄。
@@ -83,7 +83,7 @@ Claude 也能透過 subagent `agy:agy-agent` 自行把工作分給 agy，例如�
 
 ## 結果的可信度
 
-「Files changed」、「Commands run」與 exit code 由外掛從 git 和實際執行紀錄取得。被 git 忽略的檔案有變動時會另外列出，套件與快取資料夾不檢查，會標為 not checked。`<agy-output>` 內是模型自己的說法，請自行判斷。審查結果中的檔案與行號會另外核對，不存在時會標示 ⚠。
+「Files changed」、「Commands run」與 exit code 由外掛從 git 和實際執行紀錄取得。被 git 忽略的檔案有變動時會另外列出，套件與快取資料夾不檢查，會標為 not checked。這類檔案太多（超過 2 萬個）而無法全部比對時會警告；有指定 `--scope` 則不會執行。`<agy-output>` 內是模型自己的說法，請自行判斷。審查結果中的檔案與行號會另外核對，不存在時會標示 ⚠。
 
 ## 驗證狀態
 

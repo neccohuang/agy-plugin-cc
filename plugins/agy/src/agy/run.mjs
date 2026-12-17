@@ -16,13 +16,20 @@ const EXIT_GRACE_MS = 60_000;
  *   exitCode: number|null, terminated: "cancelled"|"timeout"|null, recoveries: number,
  *   commands: CommandRun[], refused: string[], searches: string[],
  *   usage: Record<string, number>|null,
- *   leftovers: { stopped: { pid: number, command: string }[], uncertain: { pid: number, started: string, command: string }[] },
+ *   leftovers: import("../jobs/leftovers.mjs").Leftovers,
  * }} Outcome
  */
 
 /** @param {string} text */
 function message(text) {
   return JSON.stringify({ event: "user", message: { role: "user", content: text } }) + "\n";
+}
+
+/** @param {import("node:child_process").ChildProcess} child */
+async function stopAgy(child) {
+  await terminateTree(/** @type {number} */ (child.pid));
+  // terminateTree needs ps; agy itself is our child and can be stopped without it.
+  if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
 }
 
 /** @param {string[]} refused */
@@ -49,7 +56,7 @@ export function runAgy(o) {
   const onEvent = o.onEvent ?? (() => {});
 
   /** @type {Outcome} */
-  const out = { text: "", structured: null, conversationId: o.conversationId ?? null, error: null, exitCode: null, terminated: null, recoveries: 0, commands: [], refused: [], searches: [], usage: null, leftovers: { stopped: [], uncertain: [] } };
+  const out = { text: "", structured: null, conversationId: o.conversationId ?? null, error: null, exitCode: null, terminated: null, recoveries: 0, commands: [], refused: [], searches: [], usage: null, leftovers: { stopped: [], uncertain: [], surviving: [], checked: true } };
   /** @type {string[]} refused since the last message we sent */
   let refusedNow = [];
   let stderr = "";
@@ -67,7 +74,7 @@ export function runAgy(o) {
     const stop = (/** @type {"cancelled"|"timeout"} */ why) => {
       out.terminated ??= why;
       // agy leaves running shell commands behind, so the whole tree is stopped.
-      if (child.pid) stopping ??= terminateTree(child.pid);
+      if (child.pid) stopping ??= stopAgy(child);
     };
     const timer = setTimeout(() => stop("timeout"), o.timeoutMs);
     const onAbort = () => stop("cancelled");
@@ -126,7 +133,7 @@ export function runAgy(o) {
       else if (!out.error && !out.text && !out.structured) out.error = "agy returned an empty answer";
       child.stdin.end();
       exitTimer = setTimeout(() => {
-        if (child.pid) stopping ??= terminateTree(child.pid);
+        if (child.pid) stopping ??= stopAgy(child);
       }, EXIT_GRACE_MS);
     };
 

@@ -54,6 +54,7 @@ export async function runWorker(jobId) {
     warnings.push(...rules.warnings, ...env.warnings);
     if (write) {
       if (isGit) ignoredBefore = ignoredNow();
+      if (scope.length && ignoredBefore && !ignoredBefore.complete) throw new Error("git ignores too many files here to check that --scope was respected, so the job was not started. Use --worktree, or leave out --scope");
       const before = isGit ? snapshot(workDir) : snapshotDir(workDir);
       changes = () => {
         if (isGit) return changedBetween(workDir, /** @type {any} */ (before), snapshot(workDir));
@@ -91,7 +92,10 @@ export async function runWorker(jobId) {
   let commit = null;
   /** @type {{ changed: string[], skipped: string[], complete: boolean }|null} */
   let ignored = null;
-  const { stopped = [], uncertain = [] } = outcome?.leftovers ?? {};
+  const { stopped = [], surviving = [], checked = true } = outcome?.leftovers ?? {};
+  const uncertain = [...(outcome?.leftovers.uncertain ?? []), ...surviving]; // all of them block the next write job here
+  if (write && surviving.length) error ??= `processes started by agy could not be stopped and may still change files: ${surviving.map((p) => p.pid).join(", ")}`;
+  if (write && !checked) error ??= "it could not be checked whether agy left processes running that may still change files";
   if (stopped.length) warnings.push(`stopped ${stopped.length} process(es) that agy had left running: ${stopped.slice(0, 5).map((p) => p.command.slice(0, 80)).join("; ")}`);
   if (uncertain.length) warnings.push(`these processes may have been left by agy and are still running; check them yourself: ${uncertain.slice(0, 5).map((p) => `${p.pid} (${p.command.slice(0, 80)})`).join("; ")}`);
   let merge = null;
@@ -106,6 +110,10 @@ export async function runWorker(jobId) {
       if (ignoredBefore) {
         const after = ignoredNow();
         ignored = { changed: changedFiles(ignoredBefore.files, after.files), skipped: [...new Set([...ignoredBefore.skipped, ...after.skipped])].sort(), complete: ignoredBefore.complete && after.complete };
+        if (!ignored.complete) {
+          if (scope.length) error ??= "not all files that git ignores could be compared, so it is unknown whether --scope was respected";
+          else warnings.push("not all files that git ignores could be compared, so changes to them may be missing here");
+        }
         // A file that only became ignored or tracked is in the other list already.
         ignored.changed = ignored.changed.filter((f) => !files?.includes(f));
         // Claude Code itself writes here while a job runs.

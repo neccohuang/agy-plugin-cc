@@ -2,7 +2,8 @@
 // Finds processes that outlive an agy run. agy starts every command in its own
 // process group and the shell is gone at once, so a background process hangs
 // below PID 1 and its parents say nothing. Evidence that it is ours:
-//   - it, or its process group, was seen below agy while agy ran
+//   - it was seen below agy while agy ran, or in a process group with such a
+//     process; never the group agy itself was started in, which others share
 //   - the job id is in its environment, or in that of a member of its group
 //     (macOS hides the environment of system programs such as sleep)
 // Anything else that only looks related is reported, never stopped.
@@ -47,41 +48,66 @@ function cwdOf(pid) {
   return r.stdout?.split("\n").find((l) => l.startsWith("n"))?.slice(1) ?? null;
 }
 
+/** @returns {Proc[]|null} null when ps failed, which must not look like "nothing is running" */
+function snapshot() {
+  for (let i = 0; i < 3; i++) {
+    const r = spawnSync("ps", PS, { encoding: "utf8", env: ENV, maxBuffer: 32 * 1024 * 1024 });
+    const list = r.status === 0 ? parse(r.stdout) : [];
+    if (list.some((p) => p.pid === process.pid)) return list;
+  }
+  return null;
+}
+
+/** @typedef {{ stopped: Proc[], uncertain: Proc[], surviving: Proc[], checked: boolean }} Leftovers */
+
 /**
  * @param {number} root pid of agy
- * @param {{ jobId: string|null, cwd: string }} o
+ * @param {{ jobId: string|null, cwd: string, groupMs?: number }} o
+ *   groupMs: how long a process group without a known member still counts as ours
  */
-export function trackProcesses(root, { jobId, cwd }) {
+export function trackProcesses(root, { jobId, cwd, groupMs = 5000 }) {
   const startedAt = Date.now();
   /** @type {Set<string>} */
   const seen = new Set();
-  /** @type {Map<number, number>} process group -> last time it was seen below agy */
+  /**
+   * Process group -> last time a process known to be ours was in it. The number
+   * cannot be given to anyone else while such a process lives, but later it can.
+   * @type {Map<number, number>}
+   */
   const groups = new Map();
   let busyUntil = 0;
   let stopped = false;
   /** @type {NodeJS.Timeout|undefined} */
   let timer;
 
+  /** @param {Proc[]} list @returns {number} the group agy was started in; others share it, so it proves nothing */
+  const sharedGroup = (list) => list.find((p) => p.pid === process.pid)?.pgid ?? -1;
+
   const note = (/** @type {Proc[]} */ list) => {
+    const now = Date.now();
+    const shared = sharedGroup(list);
+    if (shared === -1) return; // incomplete
+    for (const p of list) if (p.pgid !== shared && now - (groups.get(p.pgid) ?? 0) < groupMs) seen.add(key(p));
     const below = new Set([root]);
     for (const p of list) if (seen.has(key(p))) below.add(p.pid);
     for (let grew = true; grew; ) {
       grew = false;
       for (const p of list) if (!below.has(p.pid) && below.has(p.ppid)) grew = !!below.add(p.pid);
     }
-    const own = list.find((p) => p.pid === root)?.pgid ?? -1;
     for (const p of list) {
       if (!below.has(p.pid) || p.pid === root) continue;
       seen.add(key(p));
-      // agy's own group is shared with this worker.
-      if (p.pgid !== own) groups.set(p.pgid, Date.now());
+      if (p.pgid !== shared) groups.set(p.pgid, now);
     }
   };
   const tick = () => {
     if (stopped) return;
     execFile("ps", PS, { env: ENV, maxBuffer: 32 * 1024 * 1024 }, (err, out) => {
       if (!err && !stopped) note(parse(out));
-      if (!stopped) timer = setTimeout(tick, Date.now() < busyUntil ? 60 : 1000);
+      if (!stopped) {
+        clearTimeout(timer); // another look may have been started meanwhile
+        timer = setTimeout(tick, Date.now() < busyUntil ? 60 : 1000);
+      }
     });
   };
   tick();
@@ -95,7 +121,7 @@ export function trackProcesses(root, { jobId, cwd }) {
     },
     /**
      * Stops what is provably ours. Call after agy has ended.
-     * @returns {Promise<{ stopped: Proc[], uncertain: Proc[] }>}
+     * @returns {Promise<Leftovers>} surviving: ours, but could not be stopped
      */
     async finish() {
       stopped = true;
@@ -105,20 +131,24 @@ export function trackProcesses(root, { jobId, cwd }) {
       /** @type {Proc[]} */
       let uncertain = [];
       // Repeated, because a process may start others while it is being stopped.
-      for (let round = 0; round < 4; round++) {
-        const r = spawnSync("ps", PS, { encoding: "utf8", env: ENV, maxBuffer: 32 * 1024 * 1024 });
-        const list = parse(r.stdout ?? "");
+      for (let round = 0; ; round++) {
+        const list = snapshot();
+        if (!list) return { stopped: [], uncertain: [...ended.values()], surviving: [], checked: false };
         note(list);
+        const shared = sharedGroup(list);
         const mine = list.filter((p) => p.pid !== process.pid && p.pid !== root && p.uid === process.getuid?.() && Date.parse(p.started) >= startedAt - 2000);
         const candidates = mine.filter((p) => seen.has(key(p)) || groups.has(p.pgid) || p.ppid === 1);
-        const marked = new Set(candidates.filter((p) => jobId && hasMarker(p.pid, `AGY_PLUGIN_JOB_ID=${jobId}`)).map((p) => p.pgid));
-        const ours = mine.filter((p) => seen.has(key(p)) || groups.has(p.pgid) || marked.has(p.pgid));
+        const marked = candidates.filter((p) => jobId && hasMarker(p.pid, `AGY_PLUGIN_JOB_ID=${jobId}`));
+        const markedGroups = new Set(marked.map((p) => p.pgid).filter((g) => g !== shared));
+        const ours = mine.filter((p) => seen.has(key(p)) || marked.includes(p) || markedGroups.has(p.pgid));
         uncertain = candidates.filter((p) => !ours.includes(p) && !list.some((q) => q.pid === p.pgid && q.pid !== p.pid) && isInside(cwdOf(p.pid), cwd));
-        if (!ours.length) break;
+        if (!ours.length || round === 4) {
+          const left = new Set(ours.map(key));
+          return { stopped: [...ended.values()].filter((p) => !left.has(key(p))), uncertain, surviving: ours, checked: true };
+        }
         for (const p of ours) ended.set(key(p), p);
         await terminateIdentities(ours, 3000);
       }
-      return { stopped: [...ended.values()], uncertain };
     },
   };
 }
