@@ -1,7 +1,7 @@
 ---
 name: research
 description: Let agy search the web and answer with sources. It cannot see the project
-argument-hint: '[--background] [--model <id>] <question>'
+argument-hint: '[--background] [--model <id>] [--effort <level>] <question>'
 disable-model-invocation: true
 allowed-tools: Bash(node:*)
 ---

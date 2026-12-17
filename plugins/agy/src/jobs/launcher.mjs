@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { EFFORTS, isValidModel, loadConfig } from "../util/config.mjs";
+import { EFFORTS, chooseModel, isValidModel, loadConfig } from "../util/config.mjs";
 import { ensurePrivateDir } from "../util/fs.mjs";
 import { findAgy } from "../agy/cli.mjs";
 import { buildPrompt, INLINE_LIMIT, MESSAGE_LIMIT } from "../agy/prompts.mjs";
@@ -66,6 +66,8 @@ export async function prepareJob(req) {
   await reconcile();
 
   const config = loadConfig();
+  const clash = chooseModel(req, config).error;
+  if (clash) throw new UserError(clash);
   const project = currentProject(req.cwd);
   const warnings = [...(req.warnings ?? [])];
   const jobId = newJobId();
@@ -158,6 +160,8 @@ export async function prepareJob(req) {
         if (alive.length) throw new UserError(`process ${alive.map((/** @type {any} */ p) => p.pid).join(", ")} may be left over from ${j.job_id} and could still write in ${workDir}. Check and stop it, or use --worktree`);
       }
     }
+    // A resumed job keeps its model and effort as a pair.
+    const choice = chooseModel(req, prev?.model || prev?.effort ? { model: prev.model ?? null, effort: prev.effort ?? null } : config);
     return createJob({
       job_id: jobId,
       kind,
@@ -173,8 +177,8 @@ export async function prepareJob(req) {
       review_files: reviewFiles.slice(0, 2000),
       review_target: describe || null,
       task: task.slice(0, 4000),
-      model: req.model ?? prev?.model ?? config.model,
-      effort: req.effort ?? prev?.effort ?? config.effort,
+      model: choice.model,
+      effort: choice.effort,
       timeout_seconds: req.timeoutSeconds ?? config.timeoutSeconds,
       parent_session_id: req.sessionId ?? null,
       conversation_id: prev?.conversation_id ?? null,

@@ -39,7 +39,8 @@ Claude 負責對話，agy 在背景以獨立的 agent 執行，並使用您自�
 | `/agy:transfer` | 把目前的 Claude 對話交接給 agy |
 | `/agy:status`、`/agy:result [--diff]`、`/agy:cancel` | 查看進度、結果、取消任務 |
 | `/agy:cleanup <job-id>` | 移除任務的 git worktree |
-| `/agy:models`、`/agy:usage` | 可用模型、剩餘額度 |
+| `/agy:models` | 列出可用模型，並選擇預設的模型與思考深度 |
+| `/agy:usage` | 剩餘額度 |
 | `/agy:setup` | 檢查安裝、修改預設值 |
 
 選項要放在描述**之前**；寫在描述裡的 `--write` 只會被當成文字。
@@ -47,7 +48,7 @@ Claude 負責對話，agy 在背景以獨立的 agent 執行，並使用您自�
 | 選項 | 說明 |
 |---|---|
 | `--background` | 背景執行，完成時 Claude 會收到通知 |
-| `--model <id>`、`--effort <等級>` | 指定模型與思考深度 |
+| `--model <id>`、`--effort <等級>` | 指定模型與思考深度，可用的組合見 `/agy:models` |
 | `--scope <資料夾>` | 只允許修改這裡（可重複） |
 | `--worktree` | 在獨立的 worktree 與分支中修改。有未提交的修改時，需再加 `--include-uncommitted` 或 `--exclude-uncommitted` |
 | `--timeout <秒>` | 預設 1800 秒 |

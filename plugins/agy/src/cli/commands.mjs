@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { readJson } from "../util/fs.mjs";
-import { EFFORTS, isValidModel, loadConfig, saveConfig } from "../util/config.mjs";
+import { EFFORTS, chooseModel, isValidModel, loadConfig, saveConfig, splitModel } from "../util/config.mjs";
 import { agyQuery, findAgy, MIN_VERSION, versionAtLeast } from "../agy/cli.mjs";
 import { currentProject, prepareJob, spawnWorker, UserError } from "../jobs/launcher.mjs";
 import { isSameProcess, terminateVerified } from "../jobs/process.mjs";
@@ -66,7 +66,7 @@ export const HELP = `## Agy plugin
 | \`/agy:transfer\` | hand this conversation over to agy |
 | \`/agy:status [job-id] [--all]\` · \`/agy:result [job-id] [--diff]\` · \`/agy:cancel [job-id]\` | manage jobs |
 | \`/agy:cleanup <job-id> [--delete-branch]\` | remove the worktree of a job |
-| \`/agy:models\` · \`/agy:usage\` | available models · remaining quota |
+| \`/agy:models\` · \`/agy:usage\` | available models, choose the default · remaining quota |
 | \`/agy:setup [--model <id>] [--effort <level>] [--language <name>] [--timeout <s>] [--max-jobs <n>] [--allow-key-in-write-jobs] [--enable-review-gate\\|--disable-review-gate]\` | check the installation, change defaults |
 
 Job options, always **before** the text: \`--write\` \`--background\` \`--model <id>\` \`--effort ${EFFORTS.join("|")}\` \`--timeout <s>\` \`--scope <folder>\` (repeatable) \`--worktree\` (with \`--include-uncommitted\` or \`--exclude-uncommitted\`)`;
@@ -198,8 +198,43 @@ export async function cleanup(flags, ref) {
 export function models() {
   const r = agyQuery(["models"]);
   if (!r.ok) throw new UserError(`agy models failed: ${r.err}`);
-  const rows = r.out.split("\n").map((l) => l.split("\t")).filter((c) => c.length >= 2);
-  return [`Default: ${loadConfig().model ?? "chosen by agy"} (change with \`/agy:setup --model <id>\`)`, "", "| Model | Name |", "|---|---|", ...rows.map(([id, name]) => `| ${id} | ${name} |`)].join("\n");
+  const list = modelList(r.out);
+  const c = loadConfig();
+  return [
+    `Default: model ${c.model ?? "chosen by agy"} · effort ${c.effort ?? "chosen by agy"}`, "",
+    "| `--model` | `--effort` | Name |", "|---|---|---|",
+    ...[...list].map(([id, m]) => `| ${id} | ${m.efforts.join(", ") || "cannot be set"} | ${m.name} |`), "",
+    "Once: `/agy:task --model <model> --effort <effort> <text>` · as default: `/agy:setup --model <model> --effort <effort>`",
+  ].join("\n");
+}
+
+/** One entry per model, with its efforts. @param {string} out of `agy models` */
+function modelList(out) {
+  /** @type {Map<string, { name: string, efforts: string[] }>} */
+  const list = new Map();
+  for (const [id, name] of out.split("\n").map((l) => l.split("\t")).filter((c) => c.length >= 2)) {
+    const { base, effort } = splitModel(id);
+    const m = list.get(base) ?? { name: splitModel(name.trim()).base, efforts: [] };
+    if (effort) m.efforts.push(effort);
+    m.efforts.sort((a, b) => EFFORTS.indexOf(a) - EFFORTS.indexOf(b));
+    list.set(base, m);
+  }
+  return list;
+}
+
+/** Why agy would refuse the defaults, or null. @param {string|null} model @param {string|null} effort */
+function modelProblem(model, effort) {
+  if (!model) return null;
+  const r = agyQuery(["models"]);
+  const list = r.ok ? modelList(r.out) : new Map();
+  if (!list.size) return null;
+  const named = splitModel(model);
+  const m = list.get(named.base) ?? [...list.values()].find((x) => x.name === named.base);
+  // Custom models from the user's own agy settings may be missing in the list.
+  if (!m) return `${model} is not in the list of \`/agy:models\`. Jobs fail if agy does not know it`;
+  const wanted = effort ?? named.effort;
+  if (wanted && !m.efforts.includes(wanted)) return `${named.base} does not support effort ${wanted} (available: ${m.efforts.join(", ") || "none, leave --effort at default"}). Jobs will fail until you change it`;
+  return null;
 }
 
 export function usage() {
@@ -221,6 +256,12 @@ export function setup(flags) {
   if (flags.effort !== undefined) {
     if (flags.effort !== "default" && !EFFORTS.includes(flags.effort)) throw new UserError(`--effort must be default or one of ${EFFORTS.join(", ")}`);
     patch.effort = optional(flags.effort);
+  }
+  if (patch.model !== undefined || patch.effort !== undefined) {
+    const choice = chooseModel(patch, loadConfig());
+    if (choice.error) throw new UserError(choice.error);
+    patch.model = choice.model;
+    patch.effort = choice.effort;
   }
   if (flags.language !== undefined) patch.language = optional(flags.language.slice(0, 60));
   if (flags.timeout !== undefined) {
@@ -248,11 +289,13 @@ export function setup(flags) {
     ...(bin ? [login.ok ? "✅ signed in" : "❌ not signed in: type `! agy login`"] : []),
     "",
     `- model: ${c.model ?? "default"}`,
-    `- effort: ${c.effort ?? "default"}`,
+    `- effort: ${c.effort ?? (c.model && splitModel(c.model).effort) ?? "default"}`,
     `- answer language: ${c.language ?? "same as the request"}`,
     `- timeout: ${c.timeoutSeconds}s · parallel jobs: ${c.maxConcurrentJobs}`,
     `- review gate for ${root}: ${c.reviewGate[id] ? "on" : "off"}`,
   ];
+  const problem = bin ? modelProblem(c.model, c.effort) : null;
+  if (problem) out.push("", `⚠ ${problem}.`);
   if (c.allowKeyInWriteJobs) out.push("", "⚠ Commands of --write jobs may read GEMINI_API_KEY if agy is not signed in. Turn this off with `--allow-key-in-write-jobs=false`.");
   const own = readJson(path.join(os.homedir(), ".gemini/antigravity-cli/settings.json"), {})?.permissions?.allow ?? [];
   if (own.some((/** @type {string} */ r) => /^(write_file|command)\(/.test(r))) out.push("", `⚠ Your own agy settings always allow: ${own.join(", ")}. These may also apply to jobs started with --write.`);

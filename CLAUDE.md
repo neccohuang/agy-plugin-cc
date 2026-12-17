@@ -22,6 +22,7 @@ Claude Code 外掛，把工作交給 agy（Antigravity CLI）。使用方式見 
 - stdin 格式：`{"event":"user","message":{"role":"user","content":"..."}}`。
 - 每個指令都有自己的程序群組，shell 立刻結束，背景程序會直接掛在 PID 1 之下。macOS 又看不到 `sleep`、`sh` 等系統程式的環境變數，所以 `leftovers.mjs` 合併多種證據，不確定的只回報。
 - 封鎖 `read_file(.git)` 不影響 agy 本身，只影響它執行的指令。
+- 模型名稱多半帶有等級（`gemini-4-neon-low`），和不同的 `--effort` 一起用會被拒絕；不帶等級的名稱（`gemini-4-neon`）可以搭配 `--effort`。由 `chooseModel` 處理。
 - 沒有讀取指定網址的工具，只有 `search_web`。
 
 ## 結構

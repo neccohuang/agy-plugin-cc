@@ -178,3 +178,33 @@ for(let i=0;i<8;i++)await withLock(${JSON.stringify(dir)},async()=>{const n=+fs.
   assert.deepEqual(codes, Array(10).fill(0));
   assert.equal(fs.readFileSync(file, "utf8"), "80");
 });
+
+test("model and effort: what was asked for now wins", async (t) => {
+  const s = sandbox(t);
+  const used = () => { const a = s.calls().at(-1).args; return ["--model", "--effort"].map((k) => (a.includes(k) ? a[a.indexOf(k) + 1] : null)); };
+  await s.agy("setup", "--model m-low");
+  await s.agy("task", "--effort high hi");
+  assert.deepEqual(used(), ["m", "high"]);
+  const first = await s.agy("task", "hi");
+  assert.deepEqual(used(), ["m-low", null]);
+  await s.agy("setup", "--effort high");
+  assert.deepEqual((await s.agy("setup", "")).out.match(/- (model|effort): .*/g), ["- model: m", "- effort: high"]);
+  await s.agy("resume", `--job-id ${jobId(first.out)} more`);
+  assert.deepEqual(used(), ["m-low", null], "a resumed job keeps its own choice");
+  await s.agy("task", "--model m-low hi");
+  assert.deepEqual(used(), ["m-low", null]);
+  await s.agy("task", "--model other hi");
+  assert.deepEqual(used(), ["other", "high"]);
+  const n = s.calls().length;
+  const bad = await s.agy("task", "--model m-low --effort high hi");
+  assert.match(bad.out + bad.err, /Use --model "m" --effort high/);
+  assert.equal(s.calls().length, n);
+});
+
+test("setup warns about defaults agy would refuse", async (t) => {
+  const s = sandbox(t);
+  assert.match((await s.agy("setup", "--model m --effort max")).out, /m does not support effort max \(available: low, high\)/);
+  assert.match((await s.agy("setup", "--model nope --effort default")).out, /nope is not in the list/);
+  assert.doesNotMatch((await s.agy("setup", "--model m-high")).out, /⚠/);
+  assert.doesNotMatch((await s.agy("setup", "--model default --effort low")).out, /⚠/);
+});

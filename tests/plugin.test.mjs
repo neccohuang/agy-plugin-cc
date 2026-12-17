@@ -227,7 +227,7 @@ test("setup, models, usage and bad input", async (t) => {
   assert.match((await s.agy("setup", "--efort low")).out, /unknown option/);
   assert.match((await s.agy("task", "--effort silly x")).out, /--effort must be/);
   assert.match((await s.agy("task", "")).out, /describe what/);
-  assert.match((await s.agy("models")).out, /\| m-low \| Model \(Low\)/);
+  assert.match((await s.agy("models")).out, /\| m \| low, high \| Model \|/);
   assert.match((await s.agy("usage")).out, /74%/);
   assert.match((await s.agy("setup", "", { env: { AGY_BIN: "/nope" } })).out, /❌ agy was not found/);
   assert.match((await s.agy("task", "x", { env: { AGY_PLUGIN_DEPTH: "1" } })).out, /recursive/);

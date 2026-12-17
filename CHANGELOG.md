@@ -14,6 +14,12 @@ Fixes from a joint review by Claude, Codex and agy:
 - An abandoned queued job no longer makes every edit ask.
 - Write jobs no longer pass GEMINI_API_KEY to commands.
 
+Model and effort:
+
+- `/agy:models` lists each model once, with the efforts it supports, and lets you choose the default.
+- `--model` or `--effort` given for one job replaces a conflicting default instead of making the job fail.
+- `/agy:setup` warns if the default model or effort is not available.
+
 ## 0.1.0
 
 - First version: tasks, rescue, reviews, web research, resume, transfer, background jobs, git worktrees, quota and models, optional review gate.
